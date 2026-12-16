@@ -121,7 +121,7 @@ Recent swipes, newest first (limit 1 to 500), including `rules_evaluated`: every
 One swipe, same shape.
 
 ### `GET /events` (Server-Sent Events)
-One event per decision, duplicate, capture, reversal, refund and hold expiry. Event names: `authorization`, `duplicate`, `capture`, `reversal`, `refund`, `expiry`.
+One event per decision, duplicate, capture, reversal, refund and hold expiry. Event names: `authorization`, `duplicate`, `capture`, `reversal`, `refund`, `expiry`, plus `stand_in` (the network decided while the engine was down), `advice` (the engine caught up on one), `funding`, `engine` (status changed) and `reconciliation` (catch-up report).
 ```
 event: authorization
 data: {"kind":"authorization","authorization_id":"...","card_last4":"4242","merchant_name":"Figma","amount_minor":4900,"approved":true,"decision_ms":2.8, ...}
@@ -138,6 +138,40 @@ data: {"kind":"authorization","authorization_id":"...","card_last4":"4242","merc
 | `POST /simulator/double-swipes` `{ "card_id": "..." }` | The same swipe sent twice at the same instant. Returns both answers and how many authorizations were recorded (should be 1). |
 | `POST /simulator/stress` `{ "count": 1000, "concurrency": 16 }` | Fires `count` swipes from `concurrency` threads across every card, ~5% duplicates, then checks the books. Max 2,000. |
 | `GET` / `PUT /simulator/auto` `{ "enabled": true }` | Background swipes every 1.5 s, so the dashboard is never idle. |
+
+## Outage demo (stand-in processing)
+
+### `GET /engine/status`
+```json
+{ "online": false, "offline_since": "...", "queued_advices": 3,
+  "stand_in_limit_minor": 15000, "stand_in_blocked_mccs": ["7995"], "last_reconciliation": { ... } }
+```
+
+### `PUT /engine/status`
+`{ "online": false }` takes the engine down: `POST /network/authorizations` then returns `503 issuer_unavailable`, and the simulator, phone terminal and background traffic fall back to the network's stand-in rules.
+`{ "online": true }` brings it back, syncs every queued decision, and returns the status with the catch-up report in `last_reconciliation`:
+```json
+{ "synced": 7, "approved_by_network": 5, "declined_by_network": 2, "engine_agreed": 4,
+  "engine_would_have_declined": 2, "engine_would_have_approved": 1, "fronted_minor": 8000,
+  "would_have_declined_for": { "insufficient_funds": 1, "card_frozen": 1 },
+  "mismatches": [ { "merchant_name": "Nopa", "amount_minor": 10000, "network_approved": true,
+                    "engine_would_approve": false, "engine_decline_reason": "insufficient_funds",
+                    "uncovered_minor": 6000, ... } ] }
+```
+Stand-in authorizations show `"decided_by": "network_stand_in"`, `engine_would_approve`, `engine_decline_reason` and `uncovered_minor` in `GET /authorizations`.
+
+## Phone terminal
+
+| Endpoint | What it does |
+|---|---|
+| `GET /terminal/cards` | Every card, for the phone's card picker |
+| `GET /terminal/address` | This computer's Wi-Fi addresses, so the dashboard's QR code works from a phone |
+| `POST /terminal/payments` `{ "card_id", "amount_minor", "merchant": { "name", "mcc" } }` | Pays like a real swipe (max $1,000). Returns `approved`, `decided_by` (`issuer` or `network_stand_in`), `decline_reason`, `decision_ms` |
+
+## Ledger totals
+
+### `GET /ledger/accounts`
+For the money-flow map: `{ "funding_source_minor", "companies_available_minor", "companies_held_minor", "network_settlement_minor", "stand_in_exposure_minor" }`.
 
 ## Health
 

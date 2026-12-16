@@ -4,6 +4,13 @@ import com.cardauth.engine.authorization.AuthorizationRequest;
 import com.cardauth.engine.authorization.AuthorizationResponse;
 import com.cardauth.engine.authorization.AuthorizationService;
 import com.cardauth.engine.authorization.ClearingService;
+import com.cardauth.engine.authorization.EngineAvailability;
+import com.cardauth.engine.network.CardNetworkGateway;
+import com.cardauth.engine.network.CardNetworkGateway.CatchUp;
+import com.cardauth.engine.network.CardNetworkGateway.NetworkResult;
+import com.cardauth.engine.network.CardNetworkGateway.StandInResult;
+import com.cardauth.engine.network.CardNetworkGateway.Synced;
+import com.cardauth.engine.network.Reconciliation;
 import com.cardauth.engine.config.AppProperties;
 import com.cardauth.engine.error.ApiException;
 import com.cardauth.engine.ledger.LedgerHealth;
@@ -44,23 +51,31 @@ public class CardNetworkSimulator {
 
     /** Merchant category codes: 5817 digital goods, 5734 software, 4511 airlines, 7011 hotels,
      *  5812 restaurants, 4121 rideshare, 5411 grocery, 5813 bars, 7995 gambling. */
-    record Merchant(String name, String mcc, long minMinor, long maxMinor, boolean tips) {
+    record Merchant(String name, String mcc, long minMinor, long maxMinor) {
     }
 
     static final List<Merchant> MERCHANTS = List.of(
-            new Merchant("Figma", "5817", 1_500, 7_500, false),
-            new Merchant("GitHub", "5817", 400, 2_100, false),
-            new Merchant("JetBrains", "5734", 2_500, 25_000, false),
-            new Merchant("United Airlines", "4511", 15_000, 90_000, false),
-            new Merchant("Marriott", "7011", 12_000, 60_000, false),
-            new Merchant("Blue Bottle Coffee", "5812", 450, 1_800, true),
-            new Merchant("Nopa", "5812", 3_500, 16_000, true),
-            new Merchant("Uber", "4121", 900, 6_500, true),
-            new Merchant("Whole Foods", "5411", 1_500, 12_000, false),
-            new Merchant("The Rusty Nail Bar", "5813", 1_200, 8_000, true),
-            new Merchant("Lucky Spins Casino", "7995", 5_000, 50_000, false));
+            new Merchant("Figma", "5817", 1_500, 7_500),
+            new Merchant("GitHub", "5817", 400, 2_100),
+            new Merchant("JetBrains", "5734", 2_500, 25_000),
+            new Merchant("United Airlines", "4511", 15_000, 90_000),
+            new Merchant("Marriott", "7011", 12_000, 60_000),
+            new Merchant("Blue Bottle Coffee", "5812", 450, 1_800),
+            new Merchant("Nopa", "5812", 3_500, 16_000),
+            new Merchant("Uber", "4121", 900, 6_500),
+            new Merchant("Whole Foods", "5411", 1_500, 12_000),
+            new Merchant("The Rusty Nail Bar", "5813", 1_200, 8_000),
+            new Merchant("Lucky Spins Casino", "7995", 5_000, 50_000));
 
-    public record SimulatedSwipe(AuthorizationRequest request, AuthorizationResponse response) {
+    /**
+     * @param response the engine's answer, or null if the engine was down
+     * @param standIn  the network's own answer when the engine was down, else null
+     */
+    public record SimulatedSwipe(AuthorizationRequest request, AuthorizationResponse response, StandInResult standIn) {
+
+        public boolean approved() {
+            return response != null ? response.approved() : standIn.approved();
+        }
     }
 
     public record DoubleSwipeResult(
@@ -90,6 +105,8 @@ public class CardNetworkSimulator {
     }
 
     private final AuthorizationService authorizations;
+    private final CardNetworkGateway network;
+    private final EngineAvailability availability;
     private final ClearingService clearing;
     private final LedgerService ledger;
     private final JdbcClient jdbc;
@@ -101,9 +118,12 @@ public class CardNetworkSimulator {
         return t;
     });
 
-    public CardNetworkSimulator(AuthorizationService authorizations, ClearingService clearing,
+    public CardNetworkSimulator(AuthorizationService authorizations, CardNetworkGateway network,
+                                EngineAvailability availability, ClearingService clearing,
                                 LedgerService ledger, JdbcClient jdbc, AppProperties properties) {
         this.authorizations = authorizations;
+        this.network = network;
+        this.availability = availability;
         this.clearing = clearing;
         this.ledger = ledger;
         this.jdbc = jdbc;
@@ -113,28 +133,63 @@ public class CardNetworkSimulator {
 
     // ---- one swipe ------------------------------------------------------
 
-    /** Swipes a card (random if null) at a random merchant, then follows up like a real network. */
+    /**
+     * Swipes a card (random if null) at a random merchant, then follows up like a real network.
+     * If the engine is down, the network stands in and the follow-up waits until we catch up.
+     */
     public SimulatedSwipe swipe(UUID cardId) {
         Merchant merchant = randomMerchant();
-        AuthorizationRequest request = newRequest("sim_", cardId != null ? cardId : randomCardId(), merchant);
-        AuthorizationResponse response = authorizations.authorize(request);
-        if (response.approved()) {
-            scheduleFollowUp(response.authorizationId(), request.amountMinor(), merchant);
+        return send(newRequest("sim_", cardId != null ? cardId : randomCardId(), merchant));
+    }
+
+    /** A payment from the phone terminal: the person picked the merchant and amount. */
+    public SimulatedSwipe tap(UUID cardId, String merchantName, String mcc, long amountMinor) {
+        AuthorizationRequest request = new AuthorizationRequest("tap_" + UUID.randomUUID(), cardId, amountMinor, "USD",
+                new AuthorizationRequest.Merchant(merchantName, mcc, "US"));
+        return send(request);
+    }
+
+    private SimulatedSwipe send(AuthorizationRequest request) {
+        NetworkResult result = network.send(request);
+        if (result.engineResponse() != null && result.engineResponse().approved()) {
+            scheduleFollowUp(result.engineResponse().authorizationId(), request.amountMinor(), tips(request));
         }
-        return new SimulatedSwipe(request, response);
+        return new SimulatedSwipe(request, result.engineResponse(), result.standIn());
+    }
+
+    /**
+     * Brings the engine back, syncs the network's stand-in decisions, and then follows up
+     * the approved ones with final charges, like after any approval.
+     */
+    public Reconciliation bringEngineBack() {
+        CatchUp catchUp = network.bringEngineBack();
+        for (Synced s : catchUp.synced()) {
+            if (s.result().standInApproved()) {
+                AuthorizationRequest r = s.advice().request();
+                scheduleFollowUp(s.result().authorizationId(), r.amountMinor(), tips(r));
+            }
+        }
+        return catchUp.report();
+    }
+
+    private static boolean tips(AuthorizationRequest request) {
+        return TIP_MCCS.contains(request.merchant().mcc());
     }
 
     /**
      * 75%: final charge a few seconds later (restaurants, rides and bars add a 10-20% tip).
      * 10%: cancelled. 15%: never charged, so the hold expires after N days.
      */
-    private void scheduleFollowUp(UUID authorizationId, long amountMinor, Merchant merchant) {
+    /** Restaurants, rideshare and bars: the final charge usually includes a tip. */
+    static final java.util.Set<String> TIP_MCCS = java.util.Set.of("5812", "4121", "5813");
+
+    private void scheduleFollowUp(UUID authorizationId, long amountMinor, boolean tips) {
         long delayMs = ThreadLocalRandom.current().nextLong(2_000, 6_000);
         followUps.schedule(() -> {
             double roll = ThreadLocalRandom.current().nextDouble();
             try {
                 if (roll < 0.75) {
-                    long tipPercent = merchant.tips() ? ThreadLocalRandom.current().nextLong(10, 21) : 0;
+                    long tipPercent = tips ? ThreadLocalRandom.current().nextLong(10, 21) : 0;
                     long finalAmount = amountMinor + amountMinor * tipPercent / 100;
                     clearing.capture(authorizationId, "cap_" + UUID.randomUUID(), finalAmount, true);
                 } else if (roll < 0.85) {
@@ -150,6 +205,7 @@ public class CardNetworkSimulator {
     // ---- the same swipe twice at the same instant ----------------------
 
     public DoubleSwipeResult doubleSwipe(UUID cardId) {
+        requireEngineOnline();
         AuthorizationRequest request = newRequest("dup_", cardId != null ? cardId : randomCardId(), randomMerchant());
         CountDownLatch go = new CountDownLatch(1);
         ExecutorService pool = Executors.newFixedThreadPool(2);
@@ -182,6 +238,7 @@ public class CardNetworkSimulator {
      * with about 5% exact duplicates mixed in. Then checks the books.
      */
     public StressResult stress(int count, int concurrency) {
+        requireEngineOnline();
         int total = Math.clamp(count, 1, properties.simulator().maxStressCount());
         int threads = Math.clamp(concurrency, 1, 64);
         List<UUID> cards = jdbc.sql("SELECT id FROM cards").query((rs, row) -> rs.getObject("id", UUID.class)).list();
@@ -317,6 +374,13 @@ public class CardNetworkSimulator {
                 .param("id", networkAuthId)
                 .query((rs, row) -> rs.getLong("n"))
                 .single();
+    }
+
+    private void requireEngineOnline() {
+        if (!availability.isOnline()) {
+            throw new ApiException(HttpStatus.CONFLICT, "engine_offline",
+                    "The engine is offline. Bring it back first; this demo needs it answering.");
+        }
     }
 
     private static ApiException noCards() {

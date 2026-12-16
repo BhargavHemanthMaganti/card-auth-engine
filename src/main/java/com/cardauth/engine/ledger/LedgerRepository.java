@@ -135,6 +135,24 @@ class LedgerRepository {
                 .optional();
     }
 
+    LedgerSummary summary() {
+        return jdbc.sql("""
+                        SELECT COALESCE(sum(balance_minor) FILTER (WHERE kind = 'funding_source'), 0)     AS funding,
+                               COALESCE(sum(balance_minor) FILTER (WHERE kind = 'company_available'), 0)  AS available,
+                               COALESCE(sum(balance_minor) FILTER (WHERE kind = 'company_held'), 0)       AS held,
+                               COALESCE(sum(balance_minor) FILTER (WHERE kind = 'network_settlement'), 0) AS settlement,
+                               COALESCE(sum(balance_minor) FILTER (WHERE kind = 'stand_in_exposure'), 0)  AS exposure
+                          FROM accounts
+                        """)
+                .query((rs, row) -> new LedgerSummary(
+                        rs.getLong("funding"),
+                        rs.getLong("available"),
+                        rs.getLong("held"),
+                        rs.getLong("settlement"),
+                        rs.getLong("exposure")))
+                .single();
+    }
+
     LedgerHealth health() {
         return jdbc.sql("""
                         SELECT (SELECT COALESCE(sum(amount_minor), 0) FROM ledger_entries) = 0 AS balanced,

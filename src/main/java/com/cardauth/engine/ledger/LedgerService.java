@@ -71,6 +71,11 @@ public class LedgerService {
         return repository.findBalances(companyId);
     }
 
+    @Transactional(readOnly = true)
+    public LedgerSummary summary() {
+        return repository.summary();
+    }
+
     /** Full scan of the ledger. Fine for a demo; at scale you'd run this as a nightly job. */
     @Transactional(readOnly = true)
     public LedgerHealth health() {
@@ -80,6 +85,11 @@ public class LedgerService {
     @Transactional(readOnly = true)
     public UUID fundingSource() {
         return repository.systemAccountId(AccountKind.FUNDING_SOURCE);
+    }
+
+    @Transactional(readOnly = true)
+    public UUID standInExposure() {
+        return repository.systemAccountId(AccountKind.STAND_IN_EXPOSURE);
     }
 
     @Transactional(readOnly = true)

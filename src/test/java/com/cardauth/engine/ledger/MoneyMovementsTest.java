@@ -78,6 +78,54 @@ class MoneyMovementsTest {
     }
 
     @Test
+    void standInHoldFrontsWhatTheCompanyCantCover() {
+        UUID exposure = UUID.randomUUID();
+
+        // $100 approved by the network; the company only had $40
+        LedgerTransaction txn = MoneyMovements.standInHold(acme, exposure, usd(10_000), 4_000, authId);
+
+        assertThat(txn.kind()).isEqualTo(TransactionKind.AUTH_HOLD);
+        assertThat(txn.entries()).containsExactly(
+                new LedgerEntry(acme.available(), -4_000),
+                new LedgerEntry(exposure, -6_000),
+                new LedgerEntry(acme.held(), 10_000));
+    }
+
+    @Test
+    void fullyCoveredStandInHoldIsAnOrdinaryHold() {
+        UUID exposure = UUID.randomUUID();
+
+        LedgerTransaction txn = MoneyMovements.standInHold(acme, exposure, usd(2_000), 2_000, authId);
+
+        assertThat(txn.entries()).containsExactly(
+                new LedgerEntry(acme.available(), -2_000),
+                new LedgerEntry(acme.held(), 2_000));
+    }
+
+    @Test
+    void releaseGivesFrontedMoneyBackToExposureFirst() {
+        UUID exposure = UUID.randomUUID();
+
+        LedgerTransaction txn = MoneyMovements.releaseHold(acme, exposure, usd(10_000), 6_000, authId);
+
+        assertThat(txn.kind()).isEqualTo(TransactionKind.HOLD_RELEASE);
+        assertThat(txn.entries()).containsExactly(
+                new LedgerEntry(acme.held(), -10_000),
+                new LedgerEntry(exposure, 6_000),
+                new LedgerEntry(acme.available(), 4_000));
+    }
+
+    @Test
+    void coveredPartMustFitTheAmount() {
+        UUID exposure = UUID.randomUUID();
+
+        assertThatThrownBy(() -> MoneyMovements.standInHold(acme, exposure, usd(1_000), 1_001, authId))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> MoneyMovements.releaseHold(acme, exposure, usd(1_000), -1, authId))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void rejectsZeroOrNegativeAmounts() {
         assertThatThrownBy(() -> MoneyMovements.hold(acme, usd(0), authId))
                 .isInstanceOf(IllegalArgumentException.class);

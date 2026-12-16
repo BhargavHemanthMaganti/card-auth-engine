@@ -10,7 +10,9 @@ public enum DeclineReason {
     MERCHANT_CATEGORY_BLOCKED,
     OVER_TRANSACTION_LIMIT,
     OVER_MONTHLY_LIMIT,
-    INSUFFICIENT_FUNDS;
+    INSUFFICIENT_FUNDS,
+    /** Declined by the card network's backup rules while our engine was down. */
+    STAND_IN_DECLINED;
 
     @JsonValue
     public String dbValue() {

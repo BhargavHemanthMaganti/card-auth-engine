@@ -4,8 +4,6 @@ import com.cardauth.engine.authorization.AuthorizationRepository.AuthorizationRe
 import com.cardauth.engine.events.LiveEvents;
 import com.cardauth.engine.events.SwipeEvent;
 import com.cardauth.engine.ledger.LedgerService;
-import com.cardauth.engine.ledger.MoneyMovements;
-import com.cardauth.engine.money.Money;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -69,13 +67,12 @@ public class HoldExpiryJob {
         List<UUID> done = new ArrayList<>();
         for (AuthorizationRecord auth : authorizations.lockExpiredHolds(BATCH_SIZE)) {
             if (auth.heldMinor() > 0) {
-                ledger.post(MoneyMovements.releaseHold(
-                        ledger.companyAccounts(auth.companyId()).orElseThrow(),
-                        Money.of(auth.heldMinor(), auth.currency()),
-                        auth.id()));
+                // Any money fronted during an outage goes back to the exposure account first
+                ledger.post(ClearingService.releaseOf(ledger, ledger.companyAccounts(auth.companyId()).orElseThrow(),
+                        auth, auth.heldMinor(), auth.uncoveredMinor()));
             }
             AuthStatus status = auth.capturedMinor() == 0 ? AuthStatus.EXPIRED : AuthStatus.CAPTURED;
-            authorizations.updateMoney(auth.id(), status, 0, auth.capturedMinor(), auth.refundedMinor());
+            authorizations.updateMoney(auth.id(), status, 0, auth.capturedMinor(), auth.refundedMinor(), 0);
             done.add(auth.id());
         }
         return done;

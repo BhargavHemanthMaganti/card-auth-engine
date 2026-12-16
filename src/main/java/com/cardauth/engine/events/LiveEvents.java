@@ -9,6 +9,8 @@ import java.util.concurrent.Executors;
 import org.springframework.http.MediaType;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /**
@@ -45,6 +47,23 @@ public class LiveEvents {
         sender.execute(() -> {
             for (SseEmitter emitter : listeners) {
                 send(emitter, type, payload);
+            }
+        });
+    }
+
+    /**
+     * Publishes once the current database transaction commits (or right away if there
+     * isn't one), so a dashboard never sees something that later rolled back.
+     */
+    public void publishAfterCommit(String type, Object payload) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            publish(type, payload);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                publish(type, payload);
             }
         });
     }

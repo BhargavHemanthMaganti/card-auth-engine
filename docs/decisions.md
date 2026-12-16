@@ -55,6 +55,15 @@ The dashboard never sees a decision that later rolled back, and a slow browser c
 **18. Demo data loads itself.**
 On startup, if there are no companies, the app loads `db/demo/seed.sql`. A fresh deploy is immediately usable. Turn off with `DEMO_SEED=false`.
 
+**19. When the engine is down, the network stands in, and we honour it.**
+Approvals the card network made on our behalf are recorded exactly as made, even ones our engine would have declined. Our engine still runs its own rules on each one, so the catch-up report shows every disagreement. Details: [stand-in.md](stand-in.md).
+
+**20. Money fronted during an outage has its own account.**
+If a company was short, the gap comes from a `stand_in_exposure` system account instead of letting the company's balance go negative. That keeps `no_overdraft` absolute and makes the bank's risk a number you can read off the ledger. When a hold is released, fronted money goes back to that account first.
+
+**21. The phone terminal uses the same path as a real swipe.**
+`POST /terminal/payments` goes through the card network gateway and the authorization engine like any other swipe; it isn't a shortcut. That's why it also falls back to stand-in during an outage.
+
 ## Known simplifications (say these out loud in interviews)
 - No authentication. Every endpoint is open, including the simulator, because this is a public demo. A real issuer would authenticate the network with mutual TLS and the dashboard with user logins.
 - The two system accounts (funding source, network settlement) are "hot rows": every top-up locks one, every capture locks the other. At real scale you'd split them per partition or stop tracking a running balance on them.

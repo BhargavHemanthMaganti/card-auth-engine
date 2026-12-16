@@ -24,6 +24,7 @@ export const DECLINE_LABELS: Record<DeclineReason, string> = {
   over_transaction_limit: 'Over the per-purchase limit',
   over_monthly_limit: 'Over the monthly limit',
   insufficient_funds: 'Not enough money in the account',
+  stand_in_declined: 'Declined by the network (engine offline)',
 }
 
 /** Merchant category codes the simulator uses. */
@@ -49,4 +50,8 @@ export const RULE_LABELS: Record<string, string> = {
   per_purchase_limit: 'Per-purchase limit',
   monthly_limit: 'Monthly limit',
   sufficient_funds: 'Money available',
+  stand_in: 'Card network stand-in',
 }
+
+/** Payments made from the phone terminal page have network ids starting with tap_. */
+export const isPhone = (networkId?: string) => Boolean(networkId?.startsWith('tap_'))

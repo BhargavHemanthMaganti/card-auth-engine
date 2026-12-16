@@ -1,14 +1,14 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useState } from 'react'
 import { api, type RuleCheck } from '../lib/api'
-import { clock, DECLINE_LABELS, mccLabel, money, ms, RULE_LABELS } from '../lib/format'
+import { clock, DECLINE_LABELS, isPhone, mccLabel, money, ms, RULE_LABELS } from '../lib/format'
 import type { Receipt } from '../lib/useLiveFeed'
 
 /**
  * The hero: every swipe prints a receipt at the top of the tape, the way a card
  * terminal does. Click a receipt to see every rule the engine checked.
  */
-export function ReceiptTape({ receipts, connected }: { receipts: Receipt[]; connected: boolean }) {
+export function ReceiptTape({ receipts, connected, offline }: { receipts: Receipt[]; connected: boolean; offline: boolean }) {
   return (
     <section aria-labelledby="tape-title" className="flex min-h-0 flex-col">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-1 pb-3">
@@ -18,10 +18,16 @@ export function ReceiptTape({ receipts, connected }: { receipts: Receipt[]; conn
         <p className="text-sm text-ink-soft">Newest on top. Click one to see why.</p>
       </div>
 
-      {/* Printer slot */}
-      <div className="relative z-10 h-4 rounded-t-md bg-ink shadow-[inset_0_-3px_0_rgb(0_0_0/0.45)]" aria-hidden />
+      {/* Printer slot: turns red and changes hands during an outage */}
       <div
-        className="mx-2 -mt-1 flex-1 overflow-y-auto bg-paper pb-6 shadow-[0_1px_0_var(--color-rule)] lg:max-h-[calc(100vh-10rem)]"
+        className={`relative z-10 flex h-6 items-center justify-center rounded-t-md font-receipt text-[11px] tracking-wide shadow-[inset_0_-3px_0_rgb(0_0_0/0.45)] transition-colors duration-500 ${
+          offline ? 'bg-decline text-white' : 'bg-ink text-white/50'
+        }`}
+      >
+        {offline ? 'printing for the card network: stand-in mode' : 'issuer engine'}
+      </div>
+      <div
+        className="mx-2 -mt-1 flex-1 overflow-y-auto bg-paper pb-6 shadow-[0_1px_0_var(--color-rule)] lg:max-h-[calc(100vh-24rem)] lg:min-h-[28rem]"
         role="log"
         aria-live="polite"
         aria-relevant="additions"
@@ -32,7 +38,7 @@ export function ReceiptTape({ receipts, connected }: { receipts: Receipt[]; conn
           <ol>
             <AnimatePresence initial={false}>
               {receipts.map((r) => (
-                <ReceiptItem key={r.id} receipt={r} />
+                <ReceiptItem key={r.networkId} receipt={r} />
               ))}
             </AnimatePresence>
           </ol>
@@ -46,11 +52,31 @@ function EmptyTape({ connected }: { connected: boolean }) {
   return (
     <div className="px-6 py-16 text-center font-receipt text-sm text-ink-soft">
       {connected ? (
-        <p>No swipes yet. Swipe a card on the left and its receipt prints here.</p>
+        <p>No swipes yet. Swipe a card on the left, or scan the QR code with your phone.</p>
       ) : (
         <p>Can't reach the API. Start it with `make run`, then reload this page.</p>
       )}
     </div>
+  )
+}
+
+function PhoneGlyph() {
+  return (
+    <svg viewBox="0 0 12 18" className="inline-block h-3.5 w-2.5 align-[-2px]" aria-hidden>
+      <rect x="1" y="1" width="10" height="16" rx="2" fill="none" stroke="currentColor" strokeWidth="1.6" />
+      <circle cx="6" cy="14" r="1" fill="currentColor" />
+    </svg>
+  )
+}
+
+function Stamp({ r }: { r: Receipt }) {
+  const byNetwork = r.decidedBy === 'network_stand_in'
+  const tone = r.approved ? (byNetwork ? 'border-held text-held' : 'border-approve text-approve') : 'border-decline text-decline'
+  return (
+    <span className={`stamp inline-block border-2 px-2 py-0.5 text-[13px] font-semibold ${byNetwork ? 'border-dashed' : ''} ${tone}`}>
+      {r.approved ? 'APPROVED' : 'DECLINED'}
+      {byNetwork && <span className="block text-[10px] leading-3 tracking-normal">by the card network</span>}
+    </span>
   )
 }
 
@@ -59,11 +85,13 @@ function ReceiptItem({ receipt: r }: { receipt: Receipt }) {
   const [open, setOpen] = useState(false)
   const [rules, setRules] = useState<RuleCheck[] | null>(null)
   const [rulesError, setRulesError] = useState(false)
+  const byNetwork = r.decidedBy === 'network_stand_in'
 
   async function toggle() {
     const next = !open
     setOpen(next)
-    if (next && !rules) {
+    if (next && !r.waitingToSync) {
+      setRulesError(false)
       try {
         setRules((await api.authorization(r.id)).rules_evaluated)
       } catch {
@@ -87,6 +115,11 @@ function ReceiptItem({ receipt: r }: { receipt: Receipt }) {
         aria-expanded={open}
         className="block w-full px-6 pt-4 pb-3 text-left hover:bg-desk/30"
       >
+        {isPhone(r.networkId) && (
+          <p className="mb-1.5 inline-flex items-center gap-1.5 rounded-sm bg-cobalt px-1.5 py-0.5 font-sans text-[11px] font-semibold text-white">
+            <PhoneGlyph /> Tapped on a phone
+          </p>
+        )}
         <div className="flex items-baseline justify-between gap-4">
           <span className="truncate font-semibold uppercase">{r.merchant}</span>
           <span className="shrink-0 text-[15px] font-semibold tabular-nums">{money(r.amount, r.currency)}</span>
@@ -102,23 +135,22 @@ function ReceiptItem({ receipt: r }: { receipt: Receipt }) {
         </div>
 
         <div className="mt-3 flex items-center justify-between gap-3">
-          <span
-            className={`stamp inline-block border-2 px-2 py-0.5 text-[13px] font-semibold ${
-              r.approved ? 'border-approve text-approve' : 'border-decline text-decline'
-            }`}
-          >
-            {r.approved ? 'APPROVED' : 'DECLINED'}
+          <Stamp r={r} />
+          <span className="text-right text-ink-soft tabular-nums">
+            {byNetwork ? (r.waitingToSync ? 'engine offline' : 'network decided') : `decided in ${ms(r.decisionMs)}`}
           </span>
-          <span className="text-right text-ink-soft tabular-nums">decided in {ms(r.decisionMs)}</span>
         </div>
 
-        {!r.approved && r.declineReason && <p className="mt-2 text-decline">{DECLINE_LABELS[r.declineReason]}</p>}
-        {r.approved && r.availableAfter !== undefined && (
+        {!r.approved && r.declineReason && !byNetwork && <p className="mt-2 text-decline">{DECLINE_LABELS[r.declineReason]}</p>}
+        {r.approved && !byNetwork && r.availableAfter !== undefined && (
           <p className="mt-2 text-ink-soft">
             <span className="text-held">Held {money(r.amount, r.currency)}</span>, leaving{' '}
             {money(r.availableAfter, r.currency)} to spend.
           </p>
         )}
+
+        {byNetwork && <StandInLines r={r} />}
+
         {r.afterwards.map((line, i) => (
           <p key={i} className="text-ink">
             {line}
@@ -139,12 +171,47 @@ function ReceiptItem({ receipt: r }: { receipt: Receipt }) {
             exit={reduceMotion ? undefined : { height: 0, opacity: 0 }}
             className="overflow-hidden"
           >
-            <RuleList rules={rules} error={rulesError} />
+            {r.waitingToSync ? (
+              <p className="mx-6 mb-4 border-t border-dashed border-rule pt-3 text-ink-soft">
+                The engine hasn't seen this swipe yet. Its rules run when it comes back online.
+              </p>
+            ) : (
+              <RuleList rules={rules} error={rulesError} />
+            )}
           </motion.div>
         )}
       </AnimatePresence>
       <div className="perforation" aria-hidden />
     </motion.li>
+  )
+}
+
+function StandInLines({ r }: { r: Receipt }) {
+  if (r.waitingToSync) {
+    return (
+      <p className="mt-2 text-held">
+        Decided by the network's backup rules. Waiting for the engine to come back
+        <span className="motion-safe:animate-pulse">…</span>
+      </p>
+    )
+  }
+  const agrees = r.engineWouldApprove === r.approved
+  return (
+    <div className="mt-2">
+      {agrees ? (
+        <p className="text-approve">Synced: the engine agrees.</p>
+      ) : r.engineWouldApprove ? (
+        <p className="text-decline">Synced: the engine would have approved this. A lost sale.</p>
+      ) : (
+        <p className="text-decline">
+          Synced: the engine would have declined this
+          {r.engineDeclineReason ? `: ${DECLINE_LABELS[r.engineDeclineReason].toLowerCase()}` : ''}. Honoured anyway.
+        </p>
+      )}
+      {r.uncovered > 0 && (
+        <p className="text-decline">The company was {money(r.uncovered, r.currency)} short. The bank fronted it.</p>
+      )}
+    </div>
   )
 }
 

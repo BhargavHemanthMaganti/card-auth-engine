@@ -41,6 +41,54 @@ public final class MoneyMovements {
                         LedgerEntry.in(company.held(), cents)));
     }
 
+    /**
+     * A swipe the card network approved while our engine was down. We must honour it,
+     * even if the company doesn't have the money: {@code coveredMinor} comes out of the
+     * company's available balance and the rest is fronted from the stand-in exposure account.
+     */
+    public static LedgerTransaction standInHold(CompanyAccounts company, UUID standInExposure,
+                                                Money amount, long coveredMinor, UUID authorizationId) {
+        long cents = requirePositive(amount, company);
+        if (coveredMinor < 0 || coveredMinor > cents) {
+            throw new IllegalArgumentException("Covered part must be between 0 and " + cents + ", got " + coveredMinor);
+        }
+        long uncovered = cents - coveredMinor;
+        List<LedgerEntry> entries = new ArrayList<>();
+        if (coveredMinor > 0) {
+            entries.add(LedgerEntry.out(company.available(), coveredMinor));
+        }
+        if (uncovered > 0) {
+            entries.add(LedgerEntry.out(standInExposure, uncovered));
+        }
+        entries.add(LedgerEntry.in(company.held(), cents));
+        return new LedgerTransaction(TransactionKind.AUTH_HOLD, authorizationId, "Stand-in hold (approved by the network)",
+                company.currency(), entries);
+    }
+
+    /**
+     * Releases a hold that was partly fronted: the fronted part goes back to the
+     * exposure account first, only the rest returns to the company.
+     */
+    public static LedgerTransaction releaseHold(CompanyAccounts company, UUID standInExposure,
+                                                Money amount, long toExposureMinor, UUID authorizationId) {
+        long cents = requirePositive(amount, company);
+        if (toExposureMinor < 0 || toExposureMinor > cents) {
+            throw new IllegalArgumentException("Fronted part must be between 0 and " + cents + ", got " + toExposureMinor);
+        }
+        if (toExposureMinor == 0) {
+            return releaseHold(company, amount, authorizationId);
+        }
+        long toCompany = cents - toExposureMinor;
+        List<LedgerEntry> entries = new ArrayList<>();
+        entries.add(LedgerEntry.out(company.held(), cents));
+        entries.add(LedgerEntry.in(standInExposure, toExposureMinor));
+        if (toCompany > 0) {
+            entries.add(LedgerEntry.in(company.available(), toCompany));
+        }
+        return new LedgerTransaction(TransactionKind.HOLD_RELEASE, authorizationId, "Hold released (fronted part returned)",
+                company.currency(), entries);
+    }
+
     /** A hold that won't be charged (cancelled, expired, or leftover after a smaller final charge). */
     public static LedgerTransaction releaseHold(CompanyAccounts company, Money amount, UUID authorizationId) {
         long cents = requirePositive(amount, company);

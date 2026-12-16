@@ -1,33 +1,36 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { api, type StressResult } from '../lib/api'
+import type { DeclineReason, StressResult } from '../lib/api'
 import { DECLINE_LABELS } from '../lib/format'
-import type { Decision } from '../lib/useLiveFeed'
+import type { Decision, Totals } from '../lib/useLiveFeed'
+import { PhonePanel } from './PhonePanel'
+
+export interface StressState {
+  running: boolean
+  result: StressResult | null
+  error: string | null
+  run: () => void
+}
 
 function percentile(sorted: number[], p: number) {
   if (sorted.length === 0) return 0
   return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))]
 }
 
-/** Right column: how fast decisions are, and the stress test that proves the money is safe. */
-export function ProofPanel({
-  decisions,
-  totals,
-  refresh,
-}: {
-  decisions: Decision[]
-  totals: { approved: number; declined: number; duplicates: number }
-  refresh: () => void
-}) {
+/** Right column: pay from a phone, decision speed, and the stress test that proves the money is safe. */
+export function ProofPanel({ decisions, totals, stress }: { decisions: Decision[]; totals: Totals; stress: StressState }) {
   return (
-    <section aria-label="Speed and safety" className="space-y-8">
-      <Speed decisions={decisions} totals={totals} />
-      <StressTest refresh={refresh} />
+    <section aria-label="Phone, speed and safety" className="space-y-8">
+      <PhonePanel phonePayments={totals.phone} />
+      <div className="border-t border-rule pt-6">
+        <Speed decisions={decisions} totals={totals} />
+      </div>
+      <StressTest stress={stress} />
     </section>
   )
 }
 
-function Speed({ decisions, totals }: { decisions: Decision[]; totals: { approved: number; declined: number; duplicates: number } }) {
+function Speed({ decisions, totals }: { decisions: Decision[]; totals: Totals }) {
   const { p50, p99, data } = useMemo(() => {
     const sorted = decisions.map((d) => d.ms).sort((a, b) => a - b)
     return {
@@ -56,7 +59,7 @@ function Speed({ decisions, totals }: { decisions: Decision[]; totals: { approve
           </dd>
         </div>
       </dl>
-      <div className="mt-3 h-28" aria-hidden>
+      <div className={data.length > 1 ? 'mt-3 h-28' : 'hidden'} aria-hidden>
         {data.length > 1 && (
           <ResponsiveContainer width="100%" height="100%">
             <LineChart data={data} margin={{ top: 6, right: 4, bottom: 0, left: 0 }}>
@@ -82,30 +85,42 @@ function Speed({ decisions, totals }: { decisions: Decision[]; totals: { approve
       <p className="mt-3 text-sm tabular-nums">
         Since you opened this page: <span className="text-approve">{totals.approved} approved</span>,{' '}
         <span className="text-decline">{totals.declined} declined</span>, {totals.duplicates}{' '}
-        {totals.duplicates === 1 ? 'duplicate' : 'duplicates'} caught.
+        {totals.duplicates === 1 ? 'duplicate' : 'duplicates'} caught
+        {totals.standIn > 0 && `, ${totals.standIn} decided by the network`}.
       </p>
+      <DeclineBreakdown reasons={totals.reasons} />
     </div>
   )
 }
 
-function StressTest({ refresh }: { refresh: () => void }) {
-  const [running, setRunning] = useState(false)
-  const [result, setResult] = useState<StressResult | null>(null)
-  const [error, setError] = useState<string | null>(null)
+/** Why swipes were declined since the page opened, as simple bars. */
+function DeclineBreakdown({ reasons }: { reasons: Totals['reasons'] }) {
+  const entries = (Object.entries(reasons) as [DeclineReason, number][]).sort((a, b) => b[1] - a[1])
+  if (entries.length === 0) return null
+  const max = entries[0][1]
+  return (
+    <div className="mt-4">
+      <h3 className="text-sm font-semibold">Why swipes were declined</h3>
+      <ul className="mt-2 space-y-1.5 text-sm">
+        {entries.map(([reason, count]) => (
+          <li key={reason} className="grid grid-cols-[1fr_auto] items-center gap-x-3">
+            <span className="truncate text-ink-soft">{DECLINE_LABELS[reason]}</span>
+            <span className="tabular-nums">{count}</span>
+            <span className="col-span-2 mt-0.5 h-1.5 overflow-hidden rounded-full bg-desk-deep">
+              <span
+                className="block h-full bg-decline transition-[width] duration-500"
+                style={{ width: `${(count / max) * 100}%` }}
+              />
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
 
-  async function run() {
-    setRunning(true)
-    setError(null)
-    try {
-      setResult(await api.stress(1000))
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'The stress test failed')
-    } finally {
-      setRunning(false)
-      refresh()
-    }
-  }
-
+function StressTest({ stress }: { stress: StressState }) {
+  const { running, result, error, run } = stress
   return (
     <div className="border-t border-rule pt-6">
       <h2 className="text-lg font-semibold">Try to break it</h2>

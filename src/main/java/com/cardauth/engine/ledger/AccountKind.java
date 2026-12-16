@@ -9,7 +9,9 @@ public enum AccountKind {
     /** System account: where company top-ups come from. */
     FUNDING_SOURCE("funding_source"),
     /** System account: where captured money goes (pays merchants via the network). */
-    NETWORK_SETTLEMENT("network_settlement");
+    NETWORK_SETTLEMENT("network_settlement"),
+    /** System account: money the issuer fronted for stand-in approvals the company couldn't cover. */
+    STAND_IN_EXPOSURE("stand_in_exposure");
 
     private final String dbValue;
 

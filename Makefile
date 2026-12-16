@@ -14,8 +14,8 @@ down:          ## stop everything
 run: up        ## start the API on :8080 (creates tables and demo data on first start)
 	./mvnw spring-boot:run
 
-dashboard:     ## start the live dashboard on :5173 (run `make run` in another terminal first)
-	cd dashboard && npm install && npm run dev
+dashboard:     ## start the dashboard on :5173, reachable from phones on your Wi-Fi (run `make run` first)
+	cd dashboard && npm install && npm run dev -- --host
 
 test:          ## run all Java tests (Docker must be running)
 	./mvnw test

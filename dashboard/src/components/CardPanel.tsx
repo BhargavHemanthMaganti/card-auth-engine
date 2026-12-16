@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { api, type Card, type CompanySummary, type DoubleSwipeResult } from '../lib/api'
+import { api, type Card, type CompanySummary, type DoubleSwipeResult, type SimulatedSwipe } from '../lib/api'
 import { DECLINE_LABELS, mccLabel, money } from '../lib/format'
+import { RulesEditor } from './RulesEditor'
 
 interface Props {
   companies: CompanySummary[]
@@ -23,7 +24,7 @@ export function CardPanel({ companies, companyId, onCompany, cards, cardId, onCa
       {company && <Balance company={company} refresh={refresh} />}
       {cards.length > 0 && <CardPicker cards={cards} cardId={cardId} onCard={onCard} />}
       {card && <CardFace card={card} />}
-      {card && <CardRules card={card} />}
+      {card && <CardRules card={card} refresh={refresh} />}
       {card && <SwipeActions card={card} refresh={refresh} />}
     </section>
   )
@@ -151,7 +152,8 @@ function CardFace({ card }: { card: Card }) {
   )
 }
 
-function CardRules({ card }: { card: Card }) {
+function CardRules({ card, refresh }: { card: Card; refresh: () => void }) {
+  const [editing, setEditing] = useState(false)
   const c = card.controls
   const monthly = c.monthly_limit_minor
   const used = monthly ? Math.min(100, (card.spent_this_month_minor / monthly) * 100) : 0
@@ -177,14 +179,33 @@ function CardRules({ card }: { card: Card }) {
       ) : (
         <p>No monthly limit. Spent {money(card.spent_this_month_minor)} this month.</p>
       )}
-      {rules.length > 0 ? (
-        <ul className="list-disc space-y-0.5 pl-5 text-ink-soft">
-          {rules.map((r) => (
-            <li key={r}>{r}</li>
-          ))}
-        </ul>
+      {editing ? (
+        <RulesEditor
+          key={card.id}
+          card={card}
+          onSaved={() => {
+            setEditing(false)
+            refresh()
+          }}
+          onCancel={() => setEditing(false)}
+        />
       ) : (
-        <p className="text-ink-soft">No spending rules on this card.</p>
+        <div className="flex items-start justify-between gap-3">
+          {rules.length > 0 ? (
+            <ul className="list-disc space-y-0.5 pl-5 text-ink-soft">
+              {rules.map((r) => (
+                <li key={r}>{r}</li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-ink-soft">No spending rules on this card.</p>
+          )}
+          {card.status !== 'closed' && (
+            <button onClick={() => setEditing(true)} className="shrink-0 text-cobalt underline">
+              Edit rules
+            </button>
+          )}
+        </div>
       )}
     </div>
   )
@@ -215,12 +236,19 @@ function SwipeActions({ card, refresh }: { card: Card; refresh: () => void }) {
         }) and only one was recorded.`
       : 'Duplicate check failed: two different answers came back.'
 
+  const describeSwipe = (r: SimulatedSwipe) =>
+    r.stand_in
+      ? r.stand_in.approved
+        ? 'The engine is offline, so the card network approved this with its backup rules. It will sync when the engine is back.'
+        : `The engine is offline and the card network declined it: ${r.stand_in.reason ?? 'backup rules'}.`
+      : undefined
+
   const closed = card.status === 'closed'
   return (
     <div className="space-y-2">
       <div className="grid grid-cols-2 gap-2">
         <button
-          onClick={() => run('swipe', async () => void (await api.swipe(card.id)))}
+          onClick={() => run('swipe', async () => describeSwipe(await api.swipe(card.id)))}
           disabled={busy !== null}
           className="rounded-md bg-cobalt px-3 py-2.5 text-sm font-semibold text-white hover:bg-cobalt-deep disabled:opacity-60"
         >

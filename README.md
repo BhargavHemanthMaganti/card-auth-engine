@@ -2,7 +2,11 @@
 
 When someone swipes a company card, this service decides **approve or decline** in milliseconds, sets the money aside, and charges the final amount later. It's a small version of the systems behind corporate cards like Ramp and Brex: spending rules per card, holds, tips, refunds, and a double-entry ledger where every cent is accounted for.
 
-![Live dashboard: swipes print as receipts with an approved or declined stamp, the reason, and the decision time](docs/dashboard.png)
+It also survives its own outages: when the engine goes down, the card network decides with backup rules, and when it comes back the engine catches up, honours every approval, and reports what it would have done differently.
+
+![Live dashboard: receipts print as swipes are decided, coins move between accounts on a money map, and a QR code lets a phone act as the card terminal](docs/dashboard.png)
+
+![Outage mode: the engine is down, the card network is deciding with backup rules, and receipts are stamped "by the card network"](docs/outage.png)
 
 <!-- After deploying, add: **Live demo:** https://your-dashboard.vercel.app -->
 
@@ -13,7 +17,9 @@ When someone swipes a company card, this service decides **approve or decline** 
 - **Cancellations and refunds**, never more than was charged.
 - **No double charges:** the card network can send the same swipe or charge twice; it's recorded once and gets the same answer.
 - **No overspending under load:** simultaneous swipes can't spend the same money or squeeze past a monthly limit.
-- **Live dashboard:** every swipe prints as a receipt. Click one to see every rule that was checked. One button fires 1,000 swipes at once and then proves the books still balance.
+- **Survives outages (stand-in processing):** take the engine down and the card network keeps deciding with backup rules. Bring it back and the engine records every decision, says which ones it would have declined and why, and fronts the money when a company was short. [How it works](docs/stand-in.md).
+- **Your phone is the card terminal:** scan the QR code on the dashboard, pick a card and a shop, tap Pay, and the receipt prints on the big screen.
+- **Live dashboard:** every swipe prints as a receipt; click one to see every rule that was checked. A money map shows coins moving between accounts as the ledger changes. Edit a card's rules and swipe again straight away. One button fires 1,000 swipes at once and then proves the books still balance.
 
 ## The hard problems, and how they're solved
 
@@ -26,6 +32,7 @@ When someone swipes a company card, this service decides **approve or decline** 
 | The network sends the same message twice | Unique network ids; a repeat returns the original answer. Tested with both arriving at the same instant |
 | A client retrying a top-up | `Idempotency-Key` header: same key, same response, money moved once |
 | Explaining a decline | Every rule that ran is stored with the decision and shown on the receipt |
+| The engine goes down | The network stands in; on recovery every decision is recorded once, compared with the engine's own rules, and any shortfall is fronted from an exposure account so the books stay exact |
 
 Why each choice was made: [docs/decisions.md](docs/decisions.md) · Step-by-step money flows: [docs/authorize-flow.md](docs/authorize-flow.md) · API: [docs/api.md](docs/api.md)
 
@@ -42,7 +49,7 @@ You need **Java 21**, **Docker** and, for the dashboard, **Node 20+**. You don't
 
 ```bash
 make run          # starts Postgres and the API on :8080 (tables and demo data are created on first start)
-make dashboard    # in a second terminal: the dashboard on http://localhost:5173
+make dashboard    # in a second terminal: the dashboard on http://localhost:5173 (and on your Wi-Fi, for phones)
 ```
 
 API docs: http://localhost:8080/swagger-ui.html
@@ -64,6 +71,18 @@ curl -s -X POST localhost:8080/network/authorizations -H 'Content-Type: applicat
 # (change network_auth_id and set "mcc": "5813")
 ```
 
+## A 2-minute demo
+
+1. Open the dashboard. Click **Swipe this card** a few times: receipts print, coins move on the money map.
+2. Click **Edit rules**, set a $20 per-purchase limit, swipe again: declined, and the receipt says why.
+3. Hand someone your phone, or theirs: scan the QR code and pay. Their receipt prints with "Tapped on a phone".
+4. Click **Send it twice at once**: one answer, one hold.
+5. Press **O** to take the engine down. Swipe the frozen card and Tiny Coffee: the network approves them anyway.
+6. Press **O** again. The catch-up report shows what the engine would have declined and how much the bank fronted.
+7. Press **T**: 1,000 swipes at once, and the books still balance to the cent.
+
+Press **?** on the dashboard for all keyboard shortcuts.
+
 ## Tests
 
 ```bash
@@ -71,7 +90,7 @@ make test       # every Java test, against a throwaway Postgres in Docker
 make loadtest   # k6: realistic swipes at a running API, target p99 < 50 ms
 ```
 
-What's covered: every decline reason, duplicate and simultaneous swipes, monthly limits under concurrency, captures with tips, partial captures, reversals, refunds, hold expiry, idempotent top-ups, the database's own money rules, and a 300-swipe stress test that checks the books afterwards.
+What's covered: every decline reason, duplicate and simultaneous swipes, monthly limits under concurrency, captures with tips, partial captures, reversals, refunds, hold expiry, idempotent top-ups, the database's own money rules, a 300-swipe stress test that checks the books afterwards, and the full outage cycle: stand-in decisions, catch-up, fronted money through cancels, charges and expiry, and the phone terminal.
 
 ## Demo data
 
@@ -89,7 +108,10 @@ Loaded automatically into an empty database:
 ```
 src/main/java/com/cardauth/engine/
   authorization/   approve/decline (AuthorizationService, AuthorizationRules),
-                   captures, reversals, refunds (ClearingService), hold expiry job
+                   captures, reversals, refunds (ClearingService), hold expiry job,
+                   recording stand-in decisions (recordAdvice)
+  network/         the card network's side: stand-in rules, advice queue, catch-up report
+  terminal/        phone-as-card-terminal API
   ledger/          double-entry ledger: the only way money moves
   card/            cards and spending rules
   company/         companies and top-ups
@@ -98,7 +120,7 @@ src/main/java/com/cardauth/engine/
   idempotency/     safe retries
   money/           Money type (cents, no floats)
 src/main/resources/db/migration/   schema, ledger rules and triggers (Flyway)
-dashboard/                         React dashboard
+dashboard/                         React dashboard, and the phone pay page at /pay
 docs/                              decisions, money flows, API, deploy guide
 ```
 

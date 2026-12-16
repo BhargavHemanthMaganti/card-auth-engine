@@ -41,7 +41,8 @@ public class AuthorizationRepository {
             AuthStatus status,
             long heldMinor,
             long capturedMinor,
-            long refundedMinor) {
+            long refundedMinor,
+            long uncoveredMinor) {
     }
 
     /** Everything the dashboard shows about a swipe. */
@@ -67,6 +68,10 @@ public class AuthorizationRepository {
             JsonNode rulesEvaluated,
             BigDecimal decisionMs,
             Long availableAfterMinor,
+            String decidedBy,
+            Boolean engineWouldApprove,
+            DeclineReason engineDeclineReason,
+            long uncoveredMinor,
             OffsetDateTime expiresAt,
             OffsetDateTime createdAt) {
     }
@@ -80,7 +85,14 @@ public class AuthorizationRepository {
             String rulesJson,
             BigDecimal decisionMs,
             long availableAfterMinor,
-            int holdExpiryDays) {
+            int holdExpiryDays,
+            String decidedBy,
+            Boolean engineWouldApprove,
+            DeclineReason engineDeclineReason,
+            long uncoveredMinor) {
+
+        public static final String ISSUER = "issuer";
+        public static final String NETWORK_STAND_IN = "network_stand_in";
     }
 
     private final JdbcClient jdbc;
@@ -106,6 +118,32 @@ public class AuthorizationRepository {
                         DeclineReason.fromDb(rs.getString("decline_reason")),
                         rs.getLong("available_after_minor"),
                         rs.getBigDecimal("decision_ms")))
+                .optional();
+    }
+
+    /** The stored result of a stand-in advice, so a re-sent advice gets the same answer. */
+    public Optional<AdviceResult> findAdviceResult(String networkAuthId) {
+        return jdbc.sql("""
+                        SELECT id, network_auth_id, approved, engine_would_approve, engine_decline_reason,
+                               amount_minor, uncovered_minor
+                          FROM authorizations
+                         WHERE network_auth_id = :networkAuthId
+                        """)
+                .param("networkAuthId", networkAuthId)
+                .query((rs, row) -> {
+                    boolean wouldApprove = rs.getBoolean("engine_would_approve");
+                    Boolean wouldApproveOrNull = rs.wasNull() ? null : wouldApprove;
+                    long uncovered = rs.getLong("uncovered_minor");
+                    boolean approved = rs.getBoolean("approved");
+                    return new AdviceResult(
+                            rs.getObject("id", UUID.class),
+                            rs.getString("network_auth_id"),
+                            approved,
+                            wouldApproveOrNull,
+                            DeclineReason.fromDb(rs.getString("engine_decline_reason")),
+                            approved ? rs.getLong("amount_minor") - uncovered : 0,
+                            uncovered);
+                })
                 .optional();
     }
 
@@ -148,13 +186,15 @@ public class AuthorizationRepository {
                             (id, network_auth_id, card_id, amount_minor, currency,
                              merchant_name, mcc, merchant_country,
                              approved, status, decline_reason, held_minor,
-                             rules_evaluated, decision_ms, available_after_minor, expires_at)
+                             rules_evaluated, decision_ms, available_after_minor, expires_at,
+                             decided_by, engine_would_approve, engine_decline_reason, uncovered_minor)
                         VALUES
                             (:id, :networkAuthId, :cardId, :amount, :currency,
                              :merchantName, :mcc, :merchantCountry,
                              :approved, CAST(:status AS auth_status), :declineReason, :held,
                              CAST(:rules AS jsonb), :decisionMs, :availableAfter,
-                             CASE WHEN :approved THEN now() + make_interval(days => :expiryDays) END)
+                             CASE WHEN :approved THEN now() + make_interval(days => :expiryDays) END,
+                             :decidedBy, :engineWouldApprove, :engineDeclineReason, :uncovered)
                         """)
                 .param("id", a.id())
                 .param("networkAuthId", r.networkAuthId())
@@ -172,6 +212,10 @@ public class AuthorizationRepository {
                 .param("decisionMs", a.decisionMs())
                 .param("availableAfter", a.availableAfterMinor())
                 .param("expiryDays", a.holdExpiryDays())
+                .param("decidedBy", a.decidedBy())
+                .param("engineWouldApprove", a.engineWouldApprove())
+                .param("engineDeclineReason", a.engineDeclineReason() == null ? null : a.engineDeclineReason().dbValue())
+                .param("uncovered", a.uncoveredMinor())
                 .update();
     }
 
@@ -179,7 +223,7 @@ public class AuthorizationRepository {
 
     private static final String SELECT_RECORD = """
             SELECT a.id, a.card_id, c.company_id, a.amount_minor, a.currency, a.status::text AS status,
-                   a.held_minor, a.captured_minor, a.refunded_minor
+                   a.held_minor, a.captured_minor, a.refunded_minor, a.uncovered_minor
               FROM authorizations a
               JOIN cards c ON c.id = a.card_id
             """;
@@ -212,13 +256,14 @@ public class AuthorizationRepository {
                 .list();
     }
 
-    public void updateMoney(UUID id, AuthStatus status, long held, long captured, long refunded) {
+    public void updateMoney(UUID id, AuthStatus status, long held, long captured, long refunded, long uncovered) {
         jdbc.sql("""
                         UPDATE authorizations
                            SET status = CAST(:status AS auth_status),
                                held_minor = :held,
                                captured_minor = :captured,
                                refunded_minor = :refunded,
+                               uncovered_minor = :uncovered,
                                updated_at = now()
                          WHERE id = :id
                         """)
@@ -226,6 +271,7 @@ public class AuthorizationRepository {
                 .param("held", held)
                 .param("captured", captured)
                 .param("refunded", refunded)
+                .param("uncovered", uncovered)
                 .param("id", id)
                 .update();
     }
@@ -288,6 +334,7 @@ public class AuthorizationRepository {
                    a.merchant_country, a.approved, a.status::text AS status, a.decline_reason,
                    a.held_minor, a.captured_minor, a.refunded_minor,
                    a.rules_evaluated::text AS rules_evaluated, a.decision_ms, a.available_after_minor,
+                   a.decided_by, a.engine_would_approve, a.engine_decline_reason, a.uncovered_minor,
                    a.expires_at, a.created_at
               FROM authorizations a
               JOIN cards c ON c.id = a.card_id
@@ -338,12 +385,15 @@ public class AuthorizationRepository {
                 AuthStatus.fromDb(rs.getString("status")),
                 rs.getLong("held_minor"),
                 rs.getLong("captured_minor"),
-                rs.getLong("refunded_minor"));
+                rs.getLong("refunded_minor"),
+                rs.getLong("uncovered_minor"));
     }
 
     private AuthorizationView mapView(ResultSet rs) throws SQLException {
         long availableAfter = rs.getLong("available_after_minor");
         Long availableAfterOrNull = rs.wasNull() ? null : availableAfter;
+        boolean wouldApprove = rs.getBoolean("engine_would_approve");
+        Boolean wouldApproveOrNull = rs.wasNull() ? null : wouldApprove;
         return new AuthorizationView(
                 rs.getObject("id", UUID.class),
                 rs.getString("network_auth_id"),
@@ -366,6 +416,10 @@ public class AuthorizationRepository {
                 readJson(rs.getString("rules_evaluated")),
                 rs.getBigDecimal("decision_ms"),
                 availableAfterOrNull,
+                rs.getString("decided_by"),
+                wouldApproveOrNull,
+                DeclineReason.fromDb(rs.getString("engine_decline_reason")),
+                rs.getLong("uncovered_minor"),
                 rs.getObject("expires_at", OffsetDateTime.class),
                 rs.getObject("created_at", OffsetDateTime.class));
     }

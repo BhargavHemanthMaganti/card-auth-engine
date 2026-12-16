@@ -18,6 +18,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
@@ -39,22 +41,25 @@ public class AuthorizationService {
     private final AppProperties properties;
     private final LiveEvents events;
     private final ObjectMapper json;
+    private final EngineAvailability availability;
 
     public AuthorizationService(AuthorizationRepository authorizations, LedgerService ledger,
                                 TransactionTemplate tx, AppProperties properties,
-                                LiveEvents events, ObjectMapper json) {
+                                LiveEvents events, ObjectMapper json, EngineAvailability availability) {
         this.authorizations = authorizations;
         this.ledger = ledger;
         this.tx = tx;
         this.properties = properties;
         this.events = events;
         this.json = json;
+        this.availability = availability;
     }
 
     private record Outcome(AuthorizationResponse response, boolean duplicate, LockedCard card) {
     }
 
     public AuthorizationResponse authorize(AuthorizationRequest request) {
+        availability.requireOnline(); // during the outage demo: 503, so the network stands in
         long startNanos = System.nanoTime();
 
         // Fast path for a duplicate swipe: no locks needed, same answer as before
@@ -95,13 +100,8 @@ public class AuthorizationService {
             return new Outcome(twin.get(), true, card);
         }
 
-        Decision decision = AuthorizationRules.evaluate(
-                new CardState(card.status(), card.controls()),
-                new Swipe(request.amountMinor(), request.currency(), request.merchant().mcc()),
-                currency -> properties.supportsCurrency(currency) && currency.equals(card.companyCurrency()),
-                () -> authorizations.spentThisMonth(card.id()),
-                // Lock 2: the company's money. Only taken if every earlier rule passed.
-                () -> ledger.lockAvailableBalance(card.companyId()));
+        // Lock 2 (the company's money) is only taken if every earlier rule passed
+        Decision decision = evaluate(card, request);
 
         UUID authorizationId = UUID.randomUUID();
         long held = 0;
@@ -118,9 +118,107 @@ public class AuthorizationService {
 
         authorizations.insert(new NewAuthorization(
                 authorizationId, request, decision.approved(), decision.declineReason(), held,
-                toJson(decision), decisionMs, availableAfter, properties.holdExpiryDays()));
+                toJson(decision.checks()), decisionMs, availableAfter, properties.holdExpiryDays(),
+                NewAuthorization.ISSUER, null, null, 0));
 
         return new Outcome(response, false, card);
+    }
+
+    private Decision evaluate(LockedCard card, AuthorizationRequest request) {
+        return AuthorizationRules.evaluate(
+                new CardState(card.status(), card.controls()),
+                new Swipe(request.amountMinor(), request.currency(), request.merchant().mcc()),
+                currency -> properties.supportsCurrency(currency) && currency.equals(card.companyCurrency()),
+                () -> authorizations.spentThisMonth(card.id()),
+                () -> ledger.lockAvailableBalance(card.companyId()));
+    }
+
+    // ---- stand-in advice: catching up after an outage ---------------------
+
+    /**
+     * Records a decision the card network made on our behalf while the engine was down.
+     *
+     * <p>The network's answer is final: an approval is honoured even if the card was frozen
+     * or the company was short. We also run our own rules to say whether we'd have agreed,
+     * and if the company didn't have the money, the shortfall is fronted from the stand-in
+     * exposure account so the books stay exact. Safe to repeat: same network id, same result.
+     */
+    public AdviceResult recordAdvice(StandInAdvice advice) {
+        AuthorizationRequest request = advice.request();
+        Optional<AdviceResult> existing = authorizations.findAdviceResult(request.networkAuthId());
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+        long startNanos = System.nanoTime();
+        AdviceOutcome outcome;
+        try {
+            outcome = tx.execute(status -> recordAdviceLocked(advice, startNanos));
+        } catch (DuplicateKeyException race) {
+            return authorizations.findAdviceResult(request.networkAuthId()).orElseThrow(() -> race);
+        }
+        if (outcome.created()) {
+            publishAdvice(request, outcome.card(), outcome.result());
+        }
+        return outcome.result();
+    }
+
+    private record AdviceOutcome(AdviceResult result, LockedCard card, boolean created) {
+    }
+
+    private AdviceOutcome recordAdviceLocked(StandInAdvice advice, long startNanos) {
+        AuthorizationRequest request = advice.request();
+        LockedCard card = authorizations.lockCard(request.cardId())
+                .orElseThrow(() -> new NotFoundException("card", request.cardId()));
+        Optional<AdviceResult> twin = authorizations.findAdviceResult(request.networkAuthId());
+        if (twin.isPresent()) {
+            return new AdviceOutcome(twin.get(), card, false);
+        }
+
+        // What would our own engine have said? (Takes the same locks, in the same order.)
+        Decision engine = evaluate(card, request);
+        List<AuthorizationRules.RuleCheck> checks = new ArrayList<>(engine.checks());
+        checks.add(new AuthorizationRules.RuleCheck("stand_in", advice.approved(),
+                advice.approved()
+                        ? "Approved by the card network while our engine was offline"
+                        : "Declined by the card network while our engine was offline"
+                                + (advice.standInReason() == null ? "" : ": " + advice.standInReason())));
+
+        UUID authorizationId = UUID.randomUUID();
+        long held = 0;
+        long covered = 0;
+        long uncovered = 0;
+        if (advice.approved()) {
+            long available = ledger.lockAvailableBalance(card.companyId());
+            covered = Math.max(0, Math.min(available, request.amountMinor()));
+            uncovered = request.amountMinor() - covered;
+            CompanyAccounts accounts = ledger.companyAccounts(card.companyId()).orElseThrow();
+            ledger.post(MoneyMovements.standInHold(accounts, ledger.standInExposure(),
+                    Money.of(request.amountMinor(), request.currency()), covered, authorizationId));
+            held = request.amountMinor();
+        }
+
+        long availableAfter = ledger.availableBalance(card.companyId());
+        authorizations.insert(new NewAuthorization(
+                authorizationId, request, advice.approved(),
+                advice.approved() ? null : DeclineReason.STAND_IN_DECLINED,
+                held, toJson(checks), millisSince(startNanos), availableAfter, properties.holdExpiryDays(),
+                NewAuthorization.NETWORK_STAND_IN, engine.approved(), engine.declineReason(), uncovered));
+
+        AdviceResult result = new AdviceResult(authorizationId, request.networkAuthId(), advice.approved(),
+                engine.approved(), engine.declineReason(), covered, uncovered);
+        return new AdviceOutcome(result, card, true);
+    }
+
+    private void publishAdvice(AuthorizationRequest request, LockedCard card, AdviceResult result) {
+        events.publish("advice", new SwipeEvent(
+                "advice", result.authorizationId(), request.networkAuthId(),
+                card.id(), card.last4(), card.cardholderName(), card.companyId(),
+                request.merchant().name(), request.merchant().mcc(), request.amountMinor(), request.currency(),
+                result.standInApproved(), result.standInApproved() ? null : DeclineReason.STAND_IN_DECLINED,
+                result.standInApproved() ? AuthStatus.APPROVED : AuthStatus.DECLINED,
+                null, null, OffsetDateTime.now(),
+                NewAuthorization.NETWORK_STAND_IN, result.engineWouldApprove(), result.engineDeclineReason(),
+                result.uncoveredMinor()));
     }
 
     private void publishDecision(AuthorizationRequest request, LockedCard card, AuthorizationResponse response) {
@@ -142,9 +240,9 @@ public class AuthorizationService {
                 original.decisionMs(), original.availableAfterMinor(), OffsetDateTime.now()));
     }
 
-    private String toJson(Decision decision) {
+    private String toJson(List<AuthorizationRules.RuleCheck> checks) {
         try {
-            return json.writeValueAsString(decision.checks());
+            return json.writeValueAsString(checks);
         } catch (JsonProcessingException e) {
             throw new IllegalStateException(e);
         }

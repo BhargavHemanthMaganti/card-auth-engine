@@ -10,6 +10,7 @@ import com.cardauth.engine.events.LiveEvents;
 import com.cardauth.engine.events.SwipeEvent;
 import com.cardauth.engine.ledger.CompanyAccounts;
 import com.cardauth.engine.ledger.LedgerService;
+import com.cardauth.engine.ledger.LedgerTransaction;
 import com.cardauth.engine.ledger.MoneyMovements;
 import com.cardauth.engine.money.Money;
 import java.time.OffsetDateTime;
@@ -108,14 +109,19 @@ public class ClearingService {
         UUID ledgerTxn = ledger.post(MoneyMovements.capture(accounts, ledger.networkSettlement(),
                 money(fromHold, auth), money(extra, auth), authorizationId));
 
+        // A stand-in hold may be partly fronted money. Charges use up the fronted part first;
+        // whatever fronted part is left goes back to the exposure account if released.
+        long uncoveredAfter = Math.max(0, auth.uncoveredMinor() - fromHold);
         long leftover = auth.heldMinor() - fromHold;
         if (isFinal && leftover > 0) {
-            ledger.post(MoneyMovements.releaseHold(accounts, money(leftover, auth), authorizationId));
+            ledger.post(release(accounts, auth, leftover, uncoveredAfter));
+            uncoveredAfter = 0;
         }
         long heldAfter = isFinal ? 0 : leftover;
         AuthStatus status = heldAfter == 0 ? AuthStatus.CAPTURED : AuthStatus.PARTIALLY_CAPTURED;
 
-        authorizations.updateMoney(authorizationId, status, heldAfter, capturedAfter, auth.refundedMinor());
+        authorizations.updateMoney(authorizationId, status, heldAfter, capturedAfter, auth.refundedMinor(),
+                uncoveredAfter);
         UUID captureId = authorizations.insertClearing(
                 ClearingTable.CAPTURES, authorizationId, networkCaptureId, amountMinor, ledgerTxn);
         return new ClearingResponse(captureId, authorizationId, amountMinor, status,
@@ -137,10 +143,10 @@ public class ClearingService {
             }
             long released = auth.heldMinor();
             if (released > 0) {
-                ledger.post(MoneyMovements.releaseHold(accounts(auth), money(released, auth), authorizationId));
+                ledger.post(release(accounts(auth), auth, released, auth.uncoveredMinor()));
             }
             AuthStatus status = auth.capturedMinor() == 0 ? AuthStatus.REVERSED : AuthStatus.CAPTURED;
-            authorizations.updateMoney(authorizationId, status, 0, auth.capturedMinor(), auth.refundedMinor());
+            authorizations.updateMoney(authorizationId, status, 0, auth.capturedMinor(), auth.refundedMinor(), 0);
             return new ClearingResponse(null, authorizationId, released, status,
                     0, auth.capturedMinor(), auth.refundedMinor());
         });
@@ -173,7 +179,7 @@ public class ClearingService {
                 UUID ledgerTxn = ledger.post(MoneyMovements.refund(
                         accounts(auth), ledger.networkSettlement(), money(amountMinor, auth), authorizationId));
                 authorizations.updateMoney(authorizationId, auth.status(), auth.heldMinor(),
-                        auth.capturedMinor(), refundedAfter);
+                        auth.capturedMinor(), refundedAfter, auth.uncoveredMinor());
                 UUID refundId = authorizations.insertClearing(
                         ClearingTable.REFUNDS, authorizationId, networkRefundId, amountMinor, ledgerTxn);
                 return new ClearingResponse(refundId, authorizationId, amountMinor, auth.status(),
@@ -210,6 +216,19 @@ public class ClearingService {
 
     private CompanyAccounts accounts(AuthorizationRecord auth) {
         return ledger.companyAccounts(auth.companyId()).orElseThrow();
+    }
+
+    /** Releases part of a hold, returning any fronted money to the exposure account first. */
+    private LedgerTransaction release(CompanyAccounts accounts, AuthorizationRecord auth, long amount, long fronted) {
+        return releaseOf(ledger, accounts, auth, amount, fronted);
+    }
+
+    static LedgerTransaction releaseOf(LedgerService ledger, CompanyAccounts accounts, AuthorizationRecord auth,
+                                       long amount, long fronted) {
+        long toExposure = Math.min(amount, fronted);
+        return toExposure == 0
+                ? MoneyMovements.releaseHold(accounts, money(amount, auth), auth.id())
+                : MoneyMovements.releaseHold(accounts, ledger.standInExposure(), money(amount, auth), toExposure, auth.id());
     }
 
     private static Money money(long cents, AuthorizationRecord auth) {

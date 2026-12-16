@@ -1,6 +1,7 @@
 package com.cardauth.engine.company;
 
 import com.cardauth.engine.error.NotFoundException;
+import com.cardauth.engine.events.LiveEvents;
 import com.cardauth.engine.ledger.Balances;
 import com.cardauth.engine.ledger.CompanyAccounts;
 import com.cardauth.engine.ledger.LedgerService;
@@ -18,6 +19,10 @@ public class CompanyService {
 
     static final String CURRENCY = "USD"; // one currency for now (see docs/decisions.md)
 
+    /** Sent to the dashboard when a company is topped up. */
+    public record FundingEvent(UUID companyId, String companyName, long amountMinor, long availableAfterMinor) {
+    }
+
     /** A company with its balances, for the dashboard's company list. */
     public record CompanySummary(
             UUID id, String name, long availableMinor, long heldMinor, String currency, OffsetDateTime createdAt) {
@@ -25,10 +30,12 @@ public class CompanyService {
 
     private final JdbcClient jdbc;
     private final LedgerService ledger;
+    private final LiveEvents events;
 
-    public CompanyService(JdbcClient jdbc, LedgerService ledger) {
+    public CompanyService(JdbcClient jdbc, LedgerService ledger, LiveEvents events) {
         this.jdbc = jdbc;
         this.ledger = ledger;
+        this.events = events;
     }
 
     /** Creates the company and its two ledger accounts in one transaction. */
@@ -54,7 +61,11 @@ public class CompanyService {
         CompanyAccounts accounts = ledger.companyAccounts(companyId)
                 .orElseThrow(() -> new NotFoundException("company", companyId));
         ledger.post(MoneyMovements.fund(ledger.fundingSource(), accounts, Money.of(amountMinor, CURRENCY)));
-        return balance(companyId);
+        Balances after = balance(companyId);
+        String name = jdbc.sql("SELECT name FROM companies WHERE id = :id").param("id", companyId)
+                .query((rs, row) -> rs.getString("name")).single();
+        events.publishAfterCommit("funding", new FundingEvent(companyId, name, amountMinor, after.availableMinor()));
+        return after;
     }
 
     @Transactional(readOnly = true)

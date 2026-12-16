@@ -27,3 +27,7 @@ application-local.yml
 # Dashboard
 dashboard/node_modules/
 dashboard/dist/
+
+# Installers never go in the repo
+*.pkg
+*.dmg
