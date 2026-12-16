@@ -1,0 +1,41 @@
+DB_EXEC = docker compose exec -T db psql -v ON_ERROR_STOP=1 -q -U cardauth -d cardauth
+
+.PHONY: help up down run test dashboard db-reset db-migrate db-seed test-db psql loadtest
+
+help:          ## list commands
+	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-11s %s\n", $$1, $$2}'
+
+up:            ## start Postgres
+	docker compose up -d --wait
+
+down:          ## stop everything
+	docker compose down
+
+run: up        ## start the API on :8080 (creates tables and demo data on first start)
+	./mvnw spring-boot:run
+
+dashboard:     ## start the live dashboard on :5173 (run `make run` in another terminal first)
+	cd dashboard && npm install && npm run dev
+
+test:          ## run all Java tests (Docker must be running)
+	./mvnw test
+
+db-reset:      ## wipe the database, rebuild tables, load demo data
+	docker compose down -v
+	docker compose up -d --wait
+	$(MAKE) db-migrate db-seed
+
+db-migrate:    ## create/update tables without starting the app
+	./mvnw -q flyway:migrate
+
+db-seed:       ## load demo companies and cards (into an empty database)
+	$(DB_EXEC) < src/main/resources/db/demo/seed.sql
+
+test-db:       ## prove the ledger rules hold (run right after db-reset; rolls back, safe)
+	$(DB_EXEC) < db/tests/ledger_invariants.sql
+
+psql:          ## open a SQL shell
+	docker compose exec db psql -U cardauth -d cardauth
+
+loadtest:      ## fire fake swipes at the running API (needs k6 installed)
+	k6 run loadtest/authorize.js

@@ -1,0 +1,42 @@
+spring:
+  application:
+    name: card-auth-engine
+  datasource:
+    # Defaults match docker-compose.yml. Override with env vars when deploying.
+    url: ${DB_URL:jdbc:postgresql://localhost:5433/cardauth}
+    username: ${DB_USER:cardauth}
+    password: ${DB_PASSWORD:cardauth}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+  flyway:
+    enabled: true   # creates/updates the tables on startup
+  jackson:
+    property-naming-strategy: SNAKE_CASE   # amount_minor, not amountMinor (matches docs/api.md)
+    default-property-inclusion: non_null
+
+server:
+  port: ${PORT:8080}
+
+# Business rules and switches (see docs/decisions.md)
+app:
+  hold-expiry-days: ${HOLD_EXPIRY_DAYS:7}
+  overcapture-percent: ${OVERCAPTURE_PERCENT:20}
+  supported-currencies: ${SUPPORTED_CURRENCIES:USD}
+  demo:
+    seed-on-startup: ${DEMO_SEED:true}
+  simulator:
+    auto-start: ${SIMULATOR_AUTO_START:false}
+    interval-ms: ${SIMULATOR_INTERVAL_MS:1500}
+    max-stress-count: ${SIMULATOR_MAX_STRESS:2000}
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html

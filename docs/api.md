@@ -1,0 +1,145 @@
+# API
+
+All amounts are **integer cents** (`amount_minor`): `$12.50` is `1250`. JSON is snake_case. IDs are UUIDs unless noted.
+
+Errors always look like this, with a matching HTTP status:
+
+```json
+{ "error": { "code": "over_capture_limit", "message": "Capture would exceed 120% of the authorized amount (max USD 60.00 in total)" } }
+```
+
+Clickable docs generated from the code: `GET /swagger-ui.html`.
+
+---
+
+## Companies
+
+### `POST /companies`
+```json
+{ "name": "Acme Robotics" }
+```
+→ `201` `{ "id": "...", "name": "Acme Robotics", "created_at": "2026-12-15T18:30:00Z" }`
+Creates the company plus its `available` and `held` ledger accounts.
+
+### `GET /companies`
+All companies with their balances: `[{ "id", "name", "available_minor", "held_minor", "currency", "created_at" }]`
+
+### `POST /companies/{id}/fund`
+```json
+{ "amount_minor": 500000 }
+```
+→ `200` `{ "available_minor": 1500000, "held_minor": 0, "currency": "USD" }`
+
+Send an `Idempotency-Key` header to make retries safe. The same key returns the same response and moves the money once. The same key with a different body gets `422 idempotency_key_reused`. `amount_minor` must be 1 to 1,000,000,000 ($10M).
+
+### `GET /companies/{id}/balance`
+→ `200` `{ "available_minor": 995000, "held_minor": 5000, "currency": "USD" }`
+
+## Cards
+
+### `POST /cards`
+```json
+{ "company_id": "...", "cardholder_name": "Maya Chen", "last4": "4242" }
+```
+→ `201` the card. `last4` is optional; random digits are used if you leave it out. Full card numbers are never stored.
+
+### `GET /cards/{id}` and `GET /companies/{id}/cards`
+```json
+{
+  "id": "...", "company_id": "...", "cardholder_name": "Maya Chen", "last4": "4242",
+  "status": "active",
+  "controls": { "per_txn_limit_minor": 20000, "monthly_limit_minor": 50000, "allowed_mccs": ["5734", "5817"] },
+  "spent_this_month_minor": 31240,
+  "created_at": "..."
+}
+```
+
+### `PATCH /cards/{id}`
+```json
+{ "status": "frozen" }
+```
+`active`, `frozen` or `closed`. Closing is permanent: reopening a closed card is `409 card_closed`.
+
+### `PUT /cards/{id}/controls`
+```json
+{ "per_txn_limit_minor": 20000, "monthly_limit_minor": 50000, "allowed_mccs": ["5734", "5817"], "blocked_mccs": null }
+```
+Replaces all of the card's rules. Leave a field out (or send `null`) for "no rule of this type". Merchant category codes must be 4 digits.
+
+## Network endpoints (called by the card network)
+
+### `POST /network/authorizations` (the hot path)
+```json
+{
+  "network_auth_id": "net_8f2a91",
+  "card_id": "d0000000-0000-0000-0000-000000000001",
+  "amount_minor": 4900,
+  "currency": "USD",
+  "merchant": { "name": "Figma", "mcc": "5817", "country": "US" }
+}
+```
+→ always `200` for a decision. A decline is a normal answer, not an error.
+```json
+{
+  "authorization_id": "...",
+  "approved": false,
+  "decline_reason": "over_monthly_limit",
+  "available_after_minor": 995000,
+  "decision_ms": 3.42
+}
+```
+Sending the same `network_auth_id` again returns exactly the same body and places no second hold. An unknown card is `404 card_not_found`.
+
+Decline reasons, in the order they're checked: `card_frozen`, `card_closed`, `currency_not_supported`, `merchant_category_blocked`, `over_transaction_limit`, `over_monthly_limit`, `insufficient_funds`.
+
+### `POST /network/authorizations/{id}/captures`
+```json
+{ "network_capture_id": "cap_77a1", "amount_minor": 5880, "is_final": true }
+```
+→ `201`
+```json
+{ "id": "...", "authorization_id": "...", "amount_minor": 5880, "status": "captured",
+  "held_minor": 0, "captured_minor": 5880, "refunded_minor": 0 }
+```
+The final charge. Can be lower than the hold, or up to 20% higher in total (tips). `is_final` defaults to `true`; when true, any leftover hold is released. Errors: `409 authorization_not_capturable` (declined, reversed, expired or already captured), `422 over_capture_limit`, `422 insufficient_funds` (a tip larger than what's left). Same `network_capture_id` again = same response, charged once.
+
+### `POST /network/authorizations/{id}/reversals`
+No body. The merchant cancels before charging; whatever is still held is released. Safe to repeat. Reversing a declined swipe is `409 authorization_declined`.
+
+### `POST /network/authorizations/{id}/refunds`
+```json
+{ "network_refund_id": "ref_12c9", "amount_minor": 2000 }
+```
+→ `201`, same shape as a capture. Total refunds can't exceed what was captured (`422 refund_exceeds_captured`). Idempotent on `network_refund_id`.
+
+## Dashboard
+
+### `GET /authorizations?card_id=&company_id=&limit=50`
+Recent swipes, newest first (limit 1 to 500), including `rules_evaluated`: every rule that was checked, whether it passed, and why.
+
+### `GET /authorizations/{id}`
+One swipe, same shape.
+
+### `GET /events` (Server-Sent Events)
+One event per decision, duplicate, capture, reversal, refund and hold expiry. Event names: `authorization`, `duplicate`, `capture`, `reversal`, `refund`, `expiry`.
+```
+event: authorization
+data: {"kind":"authorization","authorization_id":"...","card_last4":"4242","merchant_name":"Figma","amount_minor":4900,"approved":true,"decision_ms":2.8, ...}
+```
+
+### `GET /ledger/health`
+`{ "balanced": true, "no_overdrafts": true, "cached_balances_match": true, "transactions": 1820, "healthy": true }`
+
+## Simulator (demo controls)
+
+| Endpoint | What it does |
+|---|---|
+| `POST /simulator/swipes` `{ "card_id": "..." }` | One realistic swipe (random card if left out). A few seconds later the fake network charges it (often with a tip), cancels it, or leaves it to expire. |
+| `POST /simulator/double-swipes` `{ "card_id": "..." }` | The same swipe sent twice at the same instant. Returns both answers and how many authorizations were recorded (should be 1). |
+| `POST /simulator/stress` `{ "count": 1000, "concurrency": 16 }` | Fires `count` swipes from `concurrency` threads across every card, ~5% duplicates, then checks the books. Max 2,000. |
+| `GET` / `PUT /simulator/auto` `{ "enabled": true }` | Background swipes every 1.5 s, so the dashboard is never idle. |
+
+## Health
+
+### `GET /actuator/health`
+→ `200` `{ "status": "UP" }` (includes a database check)

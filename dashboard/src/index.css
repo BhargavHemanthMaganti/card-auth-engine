@@ -1,0 +1,73 @@
+@import "tailwindcss";
+
+/* Design tokens. Blue-grey "terminal casing" desk, ink text, cobalt card, and three
+   colors that always mean the same thing: approved, declined, held. */
+@theme {
+  --color-desk: #dde2e6;
+  --color-desk-deep: #c9d0d6;
+  --color-ink: #1b2230;
+  --color-ink-soft: #4a5565;
+  --color-paper: #fbfbf8;
+  --color-rule: #b4bcc4;
+  --color-cobalt: #2341a5;
+  --color-cobalt-deep: #172d78;
+  --color-approve: #1f7a4d;
+  --color-decline: #b3261e;
+  --color-held: #9a6516;
+
+  --font-sans: "Schibsted Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-receipt: "IBM Plex Mono", ui-monospace, monospace;
+}
+
+html {
+  background: var(--color-desk);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-cobalt);
+  outline-offset: 2px;
+}
+
+/* The torn edge between receipts on the tape */
+.perforation {
+  height: 8px;
+  background:
+    radial-gradient(circle at 4px 0, var(--color-desk-deep) 3px, transparent 3.5px) repeat-x;
+  background-size: 8px 8px;
+}
+
+/* Held money is hatched, so it reads as "set aside" even without color */
+.hatched {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--color-held) 0 6px,
+    color-mix(in srgb, var(--color-held) 70%, white) 6px 9px
+  );
+}
+
+/* The plastic card: a little sheen over cobalt */
+.card-plastic {
+  background:
+    radial-gradient(120% 90% at 0% 0%, rgb(255 255 255 / 0.16), transparent 55%),
+    linear-gradient(150deg, var(--color-cobalt) 0%, var(--color-cobalt-deep) 100%);
+}
+
+.stamp {
+  letter-spacing: 0.12em;
+  transform: rotate(-4deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

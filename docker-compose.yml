@@ -1,0 +1,21 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: cardauth-db
+    environment:
+      POSTGRES_DB: cardauth
+      POSTGRES_USER: cardauth
+      POSTGRES_PASSWORD: cardauth
+    ports:
+      # 5433 on your machine, so it won't clash with a Postgres you already run
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cardauth -d cardauth"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:

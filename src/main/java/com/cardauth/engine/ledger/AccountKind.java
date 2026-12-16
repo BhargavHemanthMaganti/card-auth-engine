@@ -1,0 +1,23 @@
+package com.cardauth.engine.ledger;
+
+/** Matches the {@code account_kind} enum in Postgres. */
+public enum AccountKind {
+    /** Money the company can still spend. */
+    COMPANY_AVAILABLE("company_available"),
+    /** Money set aside for approved swipes that haven't been charged yet. */
+    COMPANY_HELD("company_held"),
+    /** System account: where company top-ups come from. */
+    FUNDING_SOURCE("funding_source"),
+    /** System account: where captured money goes (pays merchants via the network). */
+    NETWORK_SETTLEMENT("network_settlement");
+
+    private final String dbValue;
+
+    AccountKind(String dbValue) {
+        this.dbValue = dbValue;
+    }
+
+    public String dbValue() {
+        return dbValue;
+    }
+}
