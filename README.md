@@ -8,7 +8,7 @@ It also survives its own outages: when the engine goes down, the card network de
 
 ![Outage mode: the engine is down, the card network is deciding with backup rules, and receipts are stamped "by the card network"](docs/outage.png)
 
-<!-- After deploying, add: **Live demo:** https://your-dashboard.vercel.app -->
+**Live demo:** [card-auth-engine.vercel.app](https://card-auth-engine.vercel.app). Open it on a laptop and scan the QR code with your phone to pay from it.
 
 ## What it does
 
