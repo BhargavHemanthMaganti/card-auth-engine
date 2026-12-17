@@ -1,6 +1,5 @@
 package com.cardauth.engine.authorization;
 
-import com.cardauth.engine.authorization.AuthorizationRepository.AuthorizationView;
 import com.cardauth.engine.error.NotFoundException;
 import java.util.List;
 import java.util.UUID;

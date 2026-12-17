@@ -1,5 +1,6 @@
 package com.cardauth.engine.terminal;
 
+import com.cardauth.engine.authorization.DecidedBy;
 import com.cardauth.engine.authorization.DeclineReason;
 import com.cardauth.engine.simulator.CardNetworkSimulator;
 import com.cardauth.engine.simulator.CardNetworkSimulator.SimulatedSwipe;
@@ -61,11 +62,12 @@ public class TerminalController {
     }
 
     /**
-     * @param decidedBy "issuer" (our engine) or "network_stand_in" (the engine was down)
+     * @param decidedBy {@link DecidedBy#ISSUER} (our engine) or {@link DecidedBy#NETWORK_STAND_IN} (the engine was down);
+     *                  serialized as "issuer" or "network_stand_in"
      */
     public record TapResult(
             boolean approved,
-            String decidedBy,
+            DecidedBy decidedBy,
             DeclineReason declineReason,
             String standInReason,
             UUID authorizationId,
@@ -99,11 +101,11 @@ public class TerminalController {
                 request.merchant().mcc(), request.amountMinor());
         if (swipe.response() != null) {
             var r = swipe.response();
-            return new TapResult(r.approved(), "issuer", r.declineReason(), null,
+            return new TapResult(r.approved(), DecidedBy.ISSUER, r.declineReason(), null,
                     r.authorizationId(), r.availableAfterMinor(), r.decisionMs());
         }
         var s = swipe.standIn();
-        return new TapResult(s.approved(), "network_stand_in",
+        return new TapResult(s.approved(), DecidedBy.NETWORK_STAND_IN,
                 s.approved() ? null : DeclineReason.STAND_IN_DECLINED, s.reason(), null, null, null);
     }
 

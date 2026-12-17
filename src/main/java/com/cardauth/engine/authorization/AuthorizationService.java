@@ -1,7 +1,5 @@
 package com.cardauth.engine.authorization;
 
-import com.cardauth.engine.authorization.AuthorizationRepository.LockedCard;
-import com.cardauth.engine.authorization.AuthorizationRepository.NewAuthorization;
 import com.cardauth.engine.authorization.AuthorizationRules.CardState;
 import com.cardauth.engine.authorization.AuthorizationRules.Decision;
 import com.cardauth.engine.authorization.AuthorizationRules.Swipe;
@@ -119,7 +117,7 @@ public class AuthorizationService {
         authorizations.insert(new NewAuthorization(
                 authorizationId, request, decision.approved(), decision.declineReason(), held,
                 toJson(decision.checks()), decisionMs, availableAfter, properties.holdExpiryDays(),
-                NewAuthorization.ISSUER, null, null, 0));
+                DecidedBy.ISSUER, null, null, 0));
 
         return new Outcome(response, false, card);
     }
@@ -202,7 +200,7 @@ public class AuthorizationService {
                 authorizationId, request, advice.approved(),
                 advice.approved() ? null : DeclineReason.STAND_IN_DECLINED,
                 held, toJson(checks), millisSince(startNanos), availableAfter, properties.holdExpiryDays(),
-                NewAuthorization.NETWORK_STAND_IN, engine.approved(), engine.declineReason(), uncovered));
+                DecidedBy.NETWORK_STAND_IN, engine.approved(), engine.declineReason(), uncovered));
 
         AdviceResult result = new AdviceResult(authorizationId, request.networkAuthId(), advice.approved(),
                 engine.approved(), engine.declineReason(), covered, uncovered);
@@ -217,7 +215,7 @@ public class AuthorizationService {
                 result.standInApproved(), result.standInApproved() ? null : DeclineReason.STAND_IN_DECLINED,
                 result.standInApproved() ? AuthStatus.APPROVED : AuthStatus.DECLINED,
                 null, null, OffsetDateTime.now(),
-                NewAuthorization.NETWORK_STAND_IN, result.engineWouldApprove(), result.engineDeclineReason(),
+                DecidedBy.NETWORK_STAND_IN, result.engineWouldApprove(), result.engineDeclineReason(),
                 result.uncoveredMinor()));
     }
 

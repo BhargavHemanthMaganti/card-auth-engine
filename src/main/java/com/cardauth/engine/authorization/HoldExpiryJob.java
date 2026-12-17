@@ -1,6 +1,5 @@
 package com.cardauth.engine.authorization;
 
-import com.cardauth.engine.authorization.AuthorizationRepository.AuthorizationRecord;
 import com.cardauth.engine.events.LiveEvents;
 import com.cardauth.engine.events.SwipeEvent;
 import com.cardauth.engine.ledger.LedgerService;
