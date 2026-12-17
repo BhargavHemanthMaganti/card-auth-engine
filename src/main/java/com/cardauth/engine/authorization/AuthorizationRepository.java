@@ -1,12 +1,10 @@
 package com.cardauth.engine.authorization;
 
-import com.cardauth.engine.card.CardControls;
 import com.cardauth.engine.card.CardRepository;
 import com.cardauth.engine.card.CardStatus;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
@@ -19,81 +17,6 @@ import org.springframework.stereotype.Repository;
 
 @Repository
 public class AuthorizationRepository {
-
-    /** The card as the authorization code needs it, read under a row lock. */
-    public record LockedCard(
-            UUID id,
-            UUID companyId,
-            String cardholderName,
-            String last4,
-            CardStatus status,
-            CardControls controls,
-            String companyCurrency) {
-    }
-
-    /** An authorization's money state, read under a row lock for captures, reversals, refunds, expiry. */
-    public record AuthorizationRecord(
-            UUID id,
-            UUID cardId,
-            UUID companyId,
-            long amountMinor,
-            String currency,
-            AuthStatus status,
-            long heldMinor,
-            long capturedMinor,
-            long refundedMinor,
-            long uncoveredMinor) {
-    }
-
-    /** Everything the dashboard shows about a swipe. */
-    public record AuthorizationView(
-            UUID id,
-            String networkAuthId,
-            UUID cardId,
-            String cardLast4,
-            String cardholderName,
-            UUID companyId,
-            String companyName,
-            long amountMinor,
-            String currency,
-            String merchantName,
-            String mcc,
-            String merchantCountry,
-            boolean approved,
-            AuthStatus status,
-            DeclineReason declineReason,
-            long heldMinor,
-            long capturedMinor,
-            long refundedMinor,
-            JsonNode rulesEvaluated,
-            BigDecimal decisionMs,
-            Long availableAfterMinor,
-            String decidedBy,
-            Boolean engineWouldApprove,
-            DeclineReason engineDeclineReason,
-            long uncoveredMinor,
-            OffsetDateTime expiresAt,
-            OffsetDateTime createdAt) {
-    }
-
-    public record NewAuthorization(
-            UUID id,
-            AuthorizationRequest request,
-            boolean approved,
-            DeclineReason declineReason,
-            long heldMinor,
-            String rulesJson,
-            BigDecimal decisionMs,
-            long availableAfterMinor,
-            int holdExpiryDays,
-            String decidedBy,
-            Boolean engineWouldApprove,
-            DeclineReason engineDeclineReason,
-            long uncoveredMinor) {
-
-        public static final String ISSUER = "issuer";
-        public static final String NETWORK_STAND_IN = "network_stand_in";
-    }
 
     private final JdbcClient jdbc;
     private final ObjectMapper json;
@@ -212,7 +135,7 @@ public class AuthorizationRepository {
                 .param("decisionMs", a.decisionMs())
                 .param("availableAfter", a.availableAfterMinor())
                 .param("expiryDays", a.holdExpiryDays())
-                .param("decidedBy", a.decidedBy())
+                .param("decidedBy", a.decidedBy().dbValue())
                 .param("engineWouldApprove", a.engineWouldApprove())
                 .param("engineDeclineReason", a.engineDeclineReason() == null ? null : a.engineDeclineReason().dbValue())
                 .param("uncovered", a.uncoveredMinor())
@@ -274,9 +197,6 @@ public class AuthorizationRepository {
                 .param("uncovered", uncovered)
                 .param("id", id)
                 .update();
-    }
-
-    public record ClearingRecord(UUID id, UUID authorizationId, long amountMinor) {
     }
 
     /** {@code table} is "captures" or "refunds"; both have the same shape. */

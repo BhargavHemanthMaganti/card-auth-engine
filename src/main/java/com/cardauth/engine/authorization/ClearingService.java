@@ -1,7 +1,5 @@
 package com.cardauth.engine.authorization;
 
-import com.cardauth.engine.authorization.AuthorizationRepository.AuthorizationRecord;
-import com.cardauth.engine.authorization.AuthorizationRepository.ClearingRecord;
 import com.cardauth.engine.authorization.AuthorizationRepository.ClearingTable;
 import com.cardauth.engine.config.AppProperties;
 import com.cardauth.engine.error.ApiException;

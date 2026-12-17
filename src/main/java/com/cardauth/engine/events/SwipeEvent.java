@@ -1,6 +1,7 @@
 package com.cardauth.engine.events;
 
 import com.cardauth.engine.authorization.AuthStatus;
+import com.cardauth.engine.authorization.DecidedBy;
 import com.cardauth.engine.authorization.DeclineReason;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
@@ -11,7 +12,7 @@ import java.util.UUID;
  *
  * @param kind         authorization, duplicate, capture, reversal, refund, expiry,
  *                     stand_in (the network decided while we were down) or advice (we caught up on it)
- * @param decidedBy    "issuer" or "network_stand_in"
+ * @param decidedBy    who decided: serialized as "issuer" or "network_stand_in"
  */
 public record SwipeEvent(
         String kind,
@@ -31,7 +32,7 @@ public record SwipeEvent(
         BigDecimal decisionMs,
         Long availableAfterMinor,
         OffsetDateTime at,
-        String decidedBy,
+        DecidedBy decidedBy,
         Boolean engineWouldApprove,
         DeclineReason engineDeclineReason,
         Long uncoveredMinor) {

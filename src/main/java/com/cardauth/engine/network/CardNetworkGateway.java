@@ -4,6 +4,7 @@ import com.cardauth.engine.authorization.AdviceResult;
 import com.cardauth.engine.authorization.AuthorizationRequest;
 import com.cardauth.engine.authorization.AuthorizationResponse;
 import com.cardauth.engine.authorization.AuthorizationService;
+import com.cardauth.engine.authorization.DecidedBy;
 import com.cardauth.engine.authorization.DeclineReason;
 import com.cardauth.engine.authorization.EngineAvailability;
 import com.cardauth.engine.authorization.EngineAvailability.EngineOfflineException;
@@ -37,7 +38,6 @@ import org.springframework.stereotype.Service;
 public class CardNetworkGateway {
 
     private static final Logger log = LoggerFactory.getLogger(CardNetworkGateway.class);
-    static final String NETWORK_STAND_IN = "network_stand_in";
 
     /** The answer the merchant got: from our engine, or from the network standing in. */
     public record NetworkResult(AuthorizationResponse engineResponse, StandInResult standIn) {
@@ -222,7 +222,7 @@ public class CardNetworkGateway {
                 "stand_in", null, r.networkAuthId(), q.card().id(), q.card().last4(), q.card().cardholderName(),
                 q.card().companyId(), r.merchant().name(), r.merchant().mcc(), r.amountMinor(), r.currency(),
                 approved, approved ? null : DeclineReason.STAND_IN_DECLINED, null, decisionMs, null,
-                q.decidedAt(), NETWORK_STAND_IN, null, null, null));
+                q.decidedAt(), DecidedBy.NETWORK_STAND_IN, null, null, null));
     }
 
     private Optional<CardInfo> cardInfo(UUID cardId) {
